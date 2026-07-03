@@ -1,0 +1,73 @@
+name: Build ccw
+
+on:
+  push:
+    branches: ["ccw"]
+    paths:
+      - "src-tauri/src/bin/ccw.rs"
+      - "src-tauri/src/services/provider/**"
+      - "src-tauri/src/lib.rs"
+      - "src-tauri/Cargo.toml"
+      - "src-tauri/Cargo.lock"
+      - ".github/workflows/ccw.yml"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  BINARY_NAME: ccw
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Cache cargo registry & build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: linux-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: linux-
+
+      - name: Build ccw
+        working-directory: src-tauri
+        run: cargo build --release --bin ${{ env.BINARY_NAME }}
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BINARY_NAME }}-linux-x86_64
+          path: src-tauri/target/release/${{ env.BINARY_NAME }}
+          if-no-files-found: error
+
+  # Create a GitHub Release when a tag like 'ccw-v*' is pushed.
+  release:
+    needs: build-linux
+    if: startsWith(github.ref, 'refs/tags/ccw-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.BINARY_NAME }}-linux-x86_64
+
+      - name: Make executable & rename
+        run: |
+          chmod +x ${{ env.BINARY_NAME }}
+          mv ${{ env.BINARY_NAME }} ccw-linux-x86_64
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ccw-linux-x86_64
+          generate_release_notes: true

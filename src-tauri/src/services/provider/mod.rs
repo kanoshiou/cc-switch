@@ -2303,6 +2303,80 @@ impl ProviderService {
         Ok(result)
     }
 
+    /// Write a provider's effective live config WITHOUT changing global state.
+    ///
+    /// This is the live-write half of a normal switch: it merges the common
+    /// config snippet and writes the sanitized snapshot to the live config file
+    /// (e.g. `~/.claude/settings.json` for Claude). Unlike `switch`, it does
+    /// NOT mutate the global current-provider setting, the DB `is_current`
+    /// column, or perform backfill — so the caller can apply a provider
+    /// ephemerally and restore the previous live config afterwards.
+    ///
+    /// Refuses to clobber a proxy-owned live config (takeover mode); the caller
+    /// should fall back to `switch` (hot-switch) or ask the user to disable
+    /// proxy takeover.
+    pub fn apply_provider_live(
+        state: &AppState,
+        app_type: AppType,
+        id: &str,
+    ) -> Result<(), AppError> {
+        let providers = state.db.get_all_providers(app_type.as_str())?;
+        let provider = providers
+            .get(id)
+            .ok_or_else(|| AppError::Message(format!("供应商 {id} 不存在")))?;
+
+        // Live config owned by proxy takeover must not be overwritten directly.
+        let has_live_backup =
+            futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
+                .ok()
+                .flatten()
+                .is_some();
+        let live_taken_over = state
+            .proxy_service
+            .detect_takeover_in_live_config_for_app(&app_type);
+        if has_live_backup || live_taken_over {
+            return Err(AppError::localized(
+                "switch.apply_live.blocked_by_proxy",
+                "代理接管模式下 live 配置由代理托管，不能临时写入。请先关闭代理接管，或使用 `ccw use <name>` 进行热切换。",
+                "Live config is owned by proxy takeover and cannot be written temporarily. Disable proxy takeover first, or use `ccw use <name>` for a hot-switch.",
+            ));
+        }
+
+        write_live_with_common_config(state.db.as_ref(), &app_type, provider)
+    }
+
+    /// Build a provider's effective live config (common-config merged, sanitized)
+    /// and return it as JSON without writing to any file.
+    ///
+    /// This is used by `ccw` for temporary session isolation: the caller writes
+    /// the returned config to a temporary directory and points `CLAUDE_CONFIG_DIR`
+    /// there, leaving the global config untouched.
+    pub fn build_provider_live_config(
+        state: &AppState,
+        app_type: AppType,
+        id: &str,
+    ) -> Result<Value, AppError> {
+        let providers = state.db.get_all_providers(app_type.as_str())?;
+        let provider = providers
+            .get(id)
+            .ok_or_else(|| AppError::Message(format!("供应商 {id} 不存在")))?;
+
+        let effective = build_effective_settings_with_common_config(
+            state.db.as_ref(),
+            &app_type,
+            provider,
+        )?;
+
+        // For Claude, sanitize internal-only fields before writing.
+        let config = if matches!(app_type, AppType::Claude) {
+            sanitize_claude_settings_for_live(&effective)
+        } else {
+            effective
+        };
+
+        Ok(config)
+    }
+
     /// Sync current provider to live configuration (re-export)
     pub fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
         sync_current_to_live(state)

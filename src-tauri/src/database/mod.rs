@@ -95,6 +95,11 @@ impl Database {
     /// 数据库文件位于 `~/.cc-switch/cc-switch.db`
     pub fn init() -> Result<Self, AppError> {
         let db_path = get_app_config_dir().join("cc-switch.db");
+        Self::open(&db_path)
+    }
+
+    /// 使用指定路径打开或创建数据库（供 CLI 等外部工具使用）
+    pub fn open(db_path: &std::path::Path) -> Result<Self, AppError> {
         let db_exists = db_path.exists();
 
         // 确保父目录存在
@@ -102,7 +107,7 @@ impl Database {
             std::fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
         }
 
-        let conn = Connection::open(&db_path).map_err(|e| AppError::Database(e.to_string()))?;
+        let conn = Connection::open(db_path).map_err(|e| AppError::Database(e.to_string()))?;
 
         // 启用外键约束
         conn.execute("PRAGMA foreign_keys = ON;", [])
