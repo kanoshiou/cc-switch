@@ -27,6 +27,20 @@ jobs:
         with:
           targets: x86_64-unknown-linux-gnu
 
+      # The `ccw` binary shares the `cc-switch` package, so it inherits the
+      # Tauri + WebKitGTK dependency tree on Linux and needs the matching
+      # system libraries (glib, gtk, webkit2gtk, ...).
+      - name: Install Linux system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev \
+            libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev \
+            || sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.0-dev
+          sudo apt-get install -y --no-install-recommends libsoup-3.0-dev \
+            || sudo apt-get install -y --no-install-recommends libsoup2.4-dev
+
       - name: Cache cargo registry & build
         uses: actions/cache@v4
         with:
