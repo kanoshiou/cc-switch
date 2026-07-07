@@ -13,9 +13,13 @@ use cc_switch_lib::{
     name = "ccw",
     about = "Claude Code config switcher (WSL / cross-platform)",
     version,
+    after_help = "Any arguments after the provider name (or any arguments at all when no provider is given) are forwarded verbatim to `claude`, e.g. `ccw my-model --resume <id>` or `ccw --resume <id>`."
 )]
 struct Cli {
     /// Path to cc-switch.db (auto-detected on WSL if omitted)
+    ///
+    /// Must appear before the provider name / subcommand; once a provider name or
+    /// any other argument appears, the rest is forwarded to `claude`.
     #[arg(long, global = true)]
     db: Option<PathBuf>,
 
@@ -105,8 +109,10 @@ fn show_current() {
 }
 
 /// Launch `claude` with the current global settings (no changes to any config).
-fn launch_claude() {
-    let status = Command::new("claude").status();
+///
+/// `extra_args` are forwarded verbatim to `claude` (e.g. `--resume <id>`).
+fn launch_claude(extra_args: &[String]) {
+    let status = Command::new("claude").args(extra_args).status();
     match status {
         Ok(s) if !s.success() => {
             eprintln!("claude exited with status: {s}");
@@ -234,7 +240,11 @@ fn switch_provider(
 ///
 /// This leaves the global `~/.claude/settings.json` completely untouched — other
 /// windows / processes continue to use whatever provider was active before.
-fn temporary_use(state: &AppState, id_or_name: &str) -> Result<(), Box<dyn std::error::Error>> {
+fn temporary_use(
+    state: &AppState,
+    id_or_name: &str,
+    extra_args: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
     let id = resolve_provider_id(&state.db, id_or_name).map_err(|e| {
         eprintln!("{e}");
         eprintln!("Hint: run `ccw list` to see available providers.");
@@ -267,11 +277,14 @@ fn temporary_use(state: &AppState, id_or_name: &str) -> Result<(), Box<dyn std::
 
     // Launch claude with --settings pointing to the temp config file.
     // This overrides only the settings; claude still reads ~/.claude/ for
-    // theme, MCP, and other user preferences.
-    // Inherit stdio so claude takes over the terminal. Block until it exits.
+    // theme, MCP, and other user preferences. Any user-supplied extra args
+    // (e.g. `--resume <id>`) are appended after --settings and forwarded
+    // verbatim. Inherit stdio so claude takes over the terminal. Block until
+    // it exits.
     let settings_arg = format!("--settings={}", tmpfile.path().display());
     let launch_result = Command::new("claude")
         .arg(&settings_arg)
+        .args(extra_args)
         .status();
 
     // tmpfile is dropped here, automatically cleaning up the temp file.
@@ -298,8 +311,82 @@ fn provider_display_name(db: &Database, id: &str, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
+/// Whether a leading positional token should be routed to clap as a subcommand
+/// instead of being treated as a provider name or a claude passthrough arg.
+///
+/// `help` is included because clap auto-registers a `help` subcommand. Keep in
+/// sync with the `Commands` enum above (plus clap's built-in `help`).
+fn is_known_subcommand(tok: &str) -> bool {
+    matches!(tok, "list" | "current" | "use" | "help")
+}
+
+/// Result of splitting raw argv: `ccw` tokens are parsed by clap, `pass` tokens
+/// are forwarded verbatim to the `claude` subprocess.
+struct SplitArgs {
+    ccw: Vec<String>,
+    pass: Vec<String>,
+}
+
+/// Split raw argv (excluding the program name) into tokens clap should parse and
+/// tokens to forward to `claude`.
+///
+/// Routing:
+///   ccw [--db <path>]... [<provider> <claude-args...>]
+///   ccw [--db <path>]... [<claude-args...>]      (no provider name)
+///   ccw [--db <path>]... <subcommand> ...
+///
+/// ccw's own flags (`--db`, `-h`/`--help`, `-V`/`--version`) are recognized only
+/// *before* the provider name / subcommand. After the first remaining token,
+/// everything is forwarded to `claude` so claude flags like `--resume` pass
+/// through untouched. This avoids clap trying to interpret claude's flags.
+fn split_argv(raw: Vec<String>) -> SplitArgs {
+    let mut ccw = Vec::new();
+    let mut pass = Vec::new();
+    let mut iter = raw.into_iter().peekable();
+
+    // 1. Peel leading ccw-only flags so they reach clap, not claude.
+    while let Some(tok) = iter.peek().cloned() {
+        if tok == "--db" {
+            ccw.push(iter.next().unwrap());
+            // --db takes a separate value; forward it to clap as well. If
+            // missing, clap will report the error.
+            if let Some(v) = iter.next() {
+                ccw.push(v);
+            }
+        } else if tok.starts_with("--db=")
+            || matches!(tok.as_str(), "-h" | "--help" | "-V" | "--version")
+        {
+            // Single-token ccw flags: forward verbatim to clap.
+            ccw.push(iter.next().unwrap());
+        } else {
+            break;
+        }
+    }
+
+    // 2. Route the remaining tokens.
+    match iter.peek().cloned().as_deref() {
+        // Bare `ccw [flags]` — nothing left.
+        None => {}
+        // Known subcommand → clap handles the rest (subcommands don't forward).
+        Some(tok) if is_known_subcommand(tok) => ccw.extend(iter),
+        // First remaining token is a flag → no provider name; all is passthrough.
+        Some(tok) if tok.starts_with('-') => pass.extend(iter),
+        // Provider name → clap; everything after is forwarded to claude.
+        Some(_) => {
+            ccw.push(iter.next().unwrap());
+            pass.extend(iter);
+        }
+    }
+
+    SplitArgs { ccw, pass }
+}
+
 fn main() {
-    let cli = Cli::parse();
+    // Split raw argv: ccw-owned flags/subcommands go to clap, everything else
+    // (claude args like `--resume <id>`) is forwarded verbatim to `claude`.
+    let split = split_argv(std::env::args().skip(1).collect());
+
+    let cli = Cli::parse_from(std::iter::once("ccw".to_string()).chain(split.ccw));
 
     let db_path = resolve_db_path(cli.db);
 
@@ -340,15 +427,16 @@ fn main() {
         }
         None => {
             if let Some(name) = cli.name {
-                // Bare provider name → temporary session use.
+                // Bare provider name → temporary session use, forwarding any
+                // extra args (e.g. `--resume <id>`) to claude.
                 let state = AppState::new(db);
-                if let Err(e) = temporary_use(&state, &name) {
+                if let Err(e) = temporary_use(&state, &name, &split.pass) {
                     eprintln!("Error: {e}");
                     std::process::exit(1);
                 }
             } else {
-                // No args at all → just launch claude.
-                launch_claude();
+                // No provider name → just launch claude with any forwarded args.
+                launch_claude(&split.pass);
             }
         }
     }
@@ -417,5 +505,109 @@ mod tests {
         let db = seeded_db();
         assert!(resolve_provider_id(&db, "nonexistent").is_err());
         assert!(resolve_provider_id(&db, "zzz").is_err());
+    }
+
+    // --- split_argv: claude passthrough routing ---
+
+    fn strs(v: &[String]) -> Vec<&str> {
+        v.iter().map(|s| s.as_str()).collect()
+    }
+
+    #[test]
+    fn split_no_args() {
+        let s = split_argv(vec![]);
+        assert!(s.ccw.is_empty());
+        assert!(s.pass.is_empty());
+    }
+
+    #[test]
+    fn split_bare_provider_no_passthrough() {
+        let s = split_argv(vec!["my-model".into()]);
+        assert_eq!(strs(&s.ccw), ["my-model"]);
+        assert!(s.pass.is_empty());
+    }
+
+    #[test]
+    fn split_forwards_flags_after_provider() {
+        let s = split_argv(vec!["my-model".into(), "--resume".into(), "asd".into()]);
+        assert_eq!(strs(&s.ccw), ["my-model"]);
+        assert_eq!(strs(&s.pass), ["--resume", "asd"]);
+    }
+
+    #[test]
+    fn split_flags_without_provider_all_passthrough() {
+        // `ccw --resume asd` → no provider name, all args forwarded to claude.
+        let s = split_argv(vec!["--resume".into(), "asd".into()]);
+        assert!(s.ccw.is_empty());
+        assert_eq!(strs(&s.pass), ["--resume", "asd"]);
+    }
+
+    #[test]
+    fn split_single_flag_passthrough() {
+        let s = split_argv(vec!["--resume".into()]);
+        assert!(s.ccw.is_empty());
+        assert_eq!(strs(&s.pass), ["--resume"]);
+    }
+
+    #[test]
+    fn split_short_flag_with_value() {
+        let s = split_argv(vec!["my-model".into(), "-p".into(), "hello world".into()]);
+        assert_eq!(strs(&s.ccw), ["my-model"]);
+        assert_eq!(strs(&s.pass), ["-p", "hello world"]);
+    }
+
+    #[test]
+    fn split_db_flag_peeled_before_provider() {
+        let s = split_argv(vec![
+            "--db".into(),
+            "/tmp/x".into(),
+            "my-model".into(),
+            "--resume".into(),
+            "z".into(),
+        ]);
+        assert_eq!(strs(&s.ccw), ["--db", "/tmp/x", "my-model"]);
+        assert_eq!(strs(&s.pass), ["--resume", "z"]);
+    }
+
+    #[test]
+    fn split_db_equals_form_peeled() {
+        let s = split_argv(vec!["--db=/tmp/x".into(), "--resume".into(), "z".into()]);
+        assert_eq!(strs(&s.ccw), ["--db=/tmp/x"]);
+        assert_eq!(strs(&s.pass), ["--resume", "z"]);
+    }
+
+    #[test]
+    fn split_db_after_provider_is_passthrough() {
+        // --db after the provider name is forwarded to claude; ccw flags must
+        // come first.
+        let s = split_argv(vec!["my-model".into(), "--db".into(), "/tmp/x".into()]);
+        assert_eq!(strs(&s.ccw), ["my-model"]);
+        assert_eq!(strs(&s.pass), ["--db", "/tmp/x"]);
+    }
+
+    #[test]
+    fn split_subcommand_routed_to_clap() {
+        let s = split_argv(vec!["use".into(), "beta".into(), "--launch".into()]);
+        assert_eq!(strs(&s.ccw), ["use", "beta", "--launch"]);
+        assert!(s.pass.is_empty());
+    }
+
+    #[test]
+    fn split_help_and_version_routed_to_clap() {
+        let s = split_argv(vec!["--help".into()]);
+        assert_eq!(strs(&s.ccw), ["--help"]);
+        assert!(s.pass.is_empty());
+
+        let s = split_argv(vec!["-V".into()]);
+        assert_eq!(strs(&s.ccw), ["-V"]);
+        assert!(s.pass.is_empty());
+    }
+
+    #[test]
+    fn split_help_after_provider_is_passthrough() {
+        // `ccw my-model --help` shows claude's help, not ccw's.
+        let s = split_argv(vec!["my-model".into(), "--help".into()]);
+        assert_eq!(strs(&s.ccw), ["my-model"]);
+        assert_eq!(strs(&s.pass), ["--help"]);
     }
 }
