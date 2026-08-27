@@ -5500,7 +5500,7 @@ impl ProviderService {
             ));
         }
 
-        write_live_with_common_config(state.db.as_ref(), &app_type, provider)
+        write_live_with_common_config_for_state(state, &app_type, provider)
     }
 
     /// Build a provider's effective live config (common-config merged, sanitized)
