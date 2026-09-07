@@ -45,8 +45,8 @@ const CLAUDE_MODEL_OVERRIDE_ENV_KEYS: [&str; 12] = [
 ];
 
 const CLAUDE_TAKEOVER_HAIKU_MODEL: &str = "claude-haiku-4-5";
-const CLAUDE_TAKEOVER_SONNET_MODEL: &str = "claude-sonnet-4-6";
-const CLAUDE_TAKEOVER_OPUS_MODEL: &str = "claude-opus-4-8";
+const CLAUDE_TAKEOVER_SONNET_MODEL: &str = "claude-sonnet-5";
+const CLAUDE_TAKEOVER_OPUS_MODEL: &str = "claude-opus-5";
 const CLAUDE_TAKEOVER_FABLE_MODEL: &str = "claude-fable-5";
 // 写给 Claude Code 时沿用文档示例的大写形式；解析侧大小写不敏感。
 const CLAUDE_ONE_M_MARKER_FOR_CLIENT: &str = "[1M]";
@@ -4207,14 +4207,14 @@ mod tests {
         assert_env_str(
             env,
             "ANTHROPIC_DEFAULT_SONNET_MODEL",
-            Some("claude-sonnet-4-6"),
+            Some("claude-sonnet-5"),
         );
         assert_env_str(
             env,
             "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME",
             Some("claude-sonnet-4.6"),
         );
-        assert_env_str(env, "ANTHROPIC_DEFAULT_OPUS_MODEL", Some("claude-opus-4-8"));
+        assert_env_str(env, "ANTHROPIC_DEFAULT_OPUS_MODEL", Some("claude-opus-5"));
         assert_env_str(
             env,
             "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME",
@@ -4325,10 +4325,10 @@ mod tests {
         assert_env_str(
             env,
             "ANTHROPIC_DEFAULT_SONNET_MODEL",
-            Some("claude-sonnet-4-6"),
+            Some("claude-sonnet-5"),
         );
         assert_env_str(env, "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME", Some("gpt-5.4"));
-        assert_env_str(env, "ANTHROPIC_DEFAULT_OPUS_MODEL", Some("claude-opus-4-8"));
+        assert_env_str(env, "ANTHROPIC_DEFAULT_OPUS_MODEL", Some("claude-opus-5"));
         assert_env_str(env, "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME", Some("gpt-5.4"));
         // Codex 系只保留 AUTH_TOKEN；双键会触发 Claude Code 告警（#4919）
         assert_env_str(env, "ANTHROPIC_API_KEY", None);
@@ -4665,11 +4665,7 @@ mod tests {
         let state = crate::store::AppState::new(db.clone());
         state
             .codex_oauth_manager
-            .add_test_account_with_access_token(
-                "acct-managed",
-                "managed-access",
-                Some("managed-id"),
-            )
+            .add_test_account_with_user_identity("acct-managed", "managed-access", "managed-user")
             .await
             .expect("seed managed account");
 
@@ -5179,11 +5175,7 @@ wire_api = "responses"
         let service = ProxyService::new(db.clone());
         service
             .codex_oauth_manager
-            .add_test_account_with_access_token(
-                "acct-managed",
-                "managed-access",
-                Some("managed-id"),
-            )
+            .add_test_account_with_user_identity("acct-managed", "managed-access", "managed-user")
             .await
             .expect("seed managed account");
 
@@ -5236,12 +5228,13 @@ wire_api = "responses"
             .set_takeover_for_app("codex", true)
             .await
             .expect("enable managed takeover");
+        let id_token = crate::codex_config::test_codex_id_token("managed-user");
         crate::config::write_json_file(
             &crate::codex_config::get_codex_auth_path(),
             &crate::codex_config::codex_managed_oauth_auth_value(
                 "acct-managed",
                 "cli-access-r1",
-                Some("cli-id-r1"),
+                Some(&id_token),
                 "cli-refresh-r1",
                 "2099-02-01T00:00:00Z",
             ),
@@ -5294,20 +5287,12 @@ wire_api = "responses"
         let service = ProxyService::new(db.clone());
         service
             .codex_oauth_manager
-            .add_test_account_with_access_token(
-                "acct-managed-a",
-                "managed-access-a",
-                Some("managed-id-a"),
-            )
+            .add_test_account_with_user_identity("acct-managed-a", "managed-access-a", "user-a")
             .await
             .expect("seed managed account A");
         service
             .codex_oauth_manager
-            .add_test_account_with_access_token(
-                "acct-managed-b",
-                "managed-access-b",
-                Some("managed-id-b"),
-            )
+            .add_test_account_with_user_identity("acct-managed-b", "managed-access-b", "user-b")
             .await
             .expect("seed managed account B");
 
@@ -5361,12 +5346,13 @@ wire_api = "responses"
             .set_takeover_for_app("codex", true)
             .await
             .expect("enable managed A takeover");
+        let id_token_a = crate::codex_config::test_codex_id_token("user-a");
         crate::config::write_json_file(
             &crate::codex_config::get_codex_auth_path(),
             &crate::codex_config::codex_managed_oauth_auth_value(
                 "acct-managed-a",
                 "cli-access-a1",
-                Some("cli-id-a1"),
+                Some(&id_token_a),
                 "cli-refresh-a1",
                 "2099-02-01T00:00:00Z",
             ),
@@ -5445,11 +5431,7 @@ wire_api = "responses"
         let service = ProxyService::new(db.clone());
         service
             .codex_oauth_manager
-            .add_test_account_with_access_token(
-                "acct-managed",
-                "managed-access",
-                Some("managed-id"),
-            )
+            .add_test_account_with_user_identity("acct-managed", "managed-access", "managed-user")
             .await
             .expect("seed managed account");
 
@@ -5714,11 +5696,7 @@ wire_api = "responses"
         let service = ProxyService::new(db.clone());
         service
             .codex_oauth_manager
-            .add_test_account_with_access_token(
-                "acct-managed",
-                "managed-access",
-                Some("managed-id"),
-            )
+            .add_test_account_with_user_identity("acct-managed", "managed-access", "managed-user")
             .await
             .expect("seed managed account");
 
@@ -6976,7 +6954,7 @@ model = "gpt-5.1-codex"
             live_env
                 .get("ANTHROPIC_DEFAULT_SONNET_MODEL")
                 .and_then(|v| v.as_str()),
-            Some("claude-sonnet-4-6[1M]"),
+            Some("claude-sonnet-5[1M]"),
             "Sonnet role should carry the local 1M declaration for Claude Code"
         );
         assert_eq!(
@@ -6990,7 +6968,7 @@ model = "gpt-5.1-codex"
             live_env
                 .get("ANTHROPIC_DEFAULT_OPUS_MODEL")
                 .and_then(|v| v.as_str()),
-            Some("claude-opus-4-8[1M]"),
+            Some("claude-opus-5[1M]"),
             "Opus role should preserve the current provider 1M capability marker"
         );
         assert_eq!(
@@ -7326,11 +7304,7 @@ base_url = "https://codex.example/v1"
         let service = ProxyService::new(db.clone());
         service
             .codex_oauth_manager
-            .add_test_account_with_access_token(
-                "acct-managed",
-                "managed-token",
-                Some("managed-id-token"),
-            )
+            .add_test_account_with_user_identity("acct-managed", "managed-token", "managed-user")
             .await
             .expect("seed managed Codex OAuth account");
 
@@ -7406,11 +7380,7 @@ base_url = "https://codex.example/v1"
         let service = ProxyService::new(db);
         service
             .codex_oauth_manager
-            .add_test_account_with_access_token(
-                "acct-managed",
-                "managed-access",
-                Some("managed-id"),
-            )
+            .add_test_account_with_user_identity("acct-managed", "managed-access", "managed-user")
             .await
             .expect("seed managed account");
 
@@ -8622,11 +8592,7 @@ requires_openai_auth = true
         let service = ProxyService::new(db.clone());
         service
             .codex_oauth_manager
-            .add_test_account_with_access_token(
-                "acct-managed-b",
-                "managed-access-b",
-                Some("managed-id-b"),
-            )
+            .add_test_account_with_user_identity("acct-managed-b", "managed-access-b", "user-b")
             .await
             .expect("seed managed account B");
 
